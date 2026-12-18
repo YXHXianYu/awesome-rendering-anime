@@ -452,6 +452,11 @@
             <input id="opacity-slider" type="range" min="10" max="90" step="5" value="50" />
             <span id="opacity-val" class="mono" style="color: var(--fg); width: 34px; text-align: right;">50%</span>
           </label>
+          <label class="slider-label" title="History 历史帧占比：越高越平滑但鬼影越重，越低鬼影越轻但噪点越明显">
+            <span>历史帧权重</span>
+            <input id="history-slider" type="range" min="0" max="0.98" step="0.02" value="0.86" />
+            <span id="history-val" class="mono" style="color: var(--fg); width: 34px; text-align: right;">0.86</span>
+          </label>
         </div>
       </div>
 
@@ -513,6 +518,7 @@
           <button class="mini-btn speed-btn" data-fps="4" type="button">4 fps 慢放</button>
           <button class="mini-btn speed-btn active" data-fps="12" type="button">12 fps 观察</button>
           <button class="mini-btn speed-btn" data-fps="30" type="button">30 fps 流畅</button>
+          <button class="mini-btn speed-btn" data-fps="60" type="button">60 fps 丝滑</button>
         </div>
       </div>
 
@@ -564,11 +570,14 @@
 
       let mode = 'temporal_taa';
       let opacity = 0.5;
+      let historyWeight = 0.86;
       let frameIdx = 0;
       let playing = true;
       let autoWobble = false;
       let fps = 12;
-      let timerId = null;
+      let rafId = null;
+      let lastTs = 0;
+      let accMs = 0;
       let wobblePhase = 0;
 
       let targetCx = GRID * 0.5;
@@ -599,6 +608,8 @@
       const explainBar = document.getElementById('explain-bar');
       const slider = document.getElementById('opacity-slider');
       const opacityVal = document.getElementById('opacity-val');
+      const historySlider = document.getElementById('history-slider');
+      const historyVal = document.getElementById('history-val');
       const modeBtns = document.querySelectorAll('.seg-btn');
       const speedBtns = document.querySelectorAll('.speed-btn');
       const btnPlay = document.getElementById('btn-play');
@@ -647,12 +658,14 @@
       function updateUI() {
         modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
         opacityVal.textContent = Math.round(opacity * 100) + '%';
+        historyVal.textContent = historyWeight.toFixed(2);
+        const curWeight = (1 - historyWeight).toFixed(2);
         btnPlay.textContent = playing ? '暂停' : '继续播放';
         btnWobble.classList.toggle('active', autoWobble);
 
         if (mode === 'temporal_taa') {
           leftCaption.textContent = 'Base Pass · 每帧切换 4×4 Bayer 抖动偏移';
-          midCaption.textContent = 'History × 0.86 + Current × 0.14';
+          midCaption.textContent = `History × ${historyWeight.toFixed(2)} + Current × ${curWeight}`;
           taaPill.textContent = 'TAA 混合';
           taaPill.style.backgroundColor = 'color-mix(in srgb, var(--success) 18%, transparent)';
           taaPill.style.color = 'var(--success)';
@@ -660,7 +673,7 @@
           statusTag.style.color = 'var(--success)';
           historyBox.style.opacity = '1';
           explainBar.innerHTML =
-            '<strong>正常配合（DitherTemporalAA + TAA）：</strong>左边单帧其实全是 0/1 镂空像素，但由于每帧抖动阈值都在轮换，中间 4 帧历史缓冲经过 TAA 加权平均后，右边就收敛成了平滑的半透明效果。开启「自动晃动」或在画布上拖动指针，可以清晰看到时域累积带来的拖影/鬼影。';
+            '<strong>正常配合（DitherTemporalAA + TAA）：</strong>左边单帧其实全是 0/1 镂空像素，但由于每帧抖动阈值都在轮换，中间 4 帧历史缓冲经过 TAA 加权平均后，右边就收敛成了平滑的半透明效果。调节上方<strong>历史帧权重</strong>与 <strong>60 fps</strong>，可以直观体会「鬼影 vs 噪点」的经典权衡。';
         } else if (mode === 'no_taa') {
           leftCaption.textContent = 'Base Pass · 每帧切换 4×4 Bayer 抖动偏移';
           midCaption.textContent = '后处理关闭（直接输出当前帧）';
@@ -674,7 +687,7 @@
             '<strong>关闭 TAA 直接露馅：</strong>如果没有 TAA / TSR / DLSS 等时域混合把噪点抹平，材质层逐帧随机丢弃像素的底层真相会直接暴露在屏幕上——表现为高频闪烁的点阵与马赛克。';
         } else {
           leftCaption.textContent = 'Base Pass · 抖动图案固定不变';
-          midCaption.textContent = '多帧内容完全相同，无法抹平';
+          midCaption.textContent = `History × ${historyWeight.toFixed(2)} + Current × ${curWeight}（同图平均）`;
           taaPill.textContent = 'TAA 开启';
           taaPill.style.backgroundColor = 'color-mix(in srgb, var(--warning) 18%, transparent)';
           taaPill.style.color = 'var(--warning)';
@@ -687,9 +700,10 @@
       }
 
       function renderStep() {
+        const stepDt = 1 / fps;
         if (!pointerActive) {
           if (autoWobble) {
-            wobblePhase += 0.28;
+            wobblePhase += 3.36 * stepDt;
             targetCx = GRID * 0.5 + Math.cos(wobblePhase) * (GRID * 0.16);
             targetCy = GRID * 0.5 + Math.sin(wobblePhase * 1.4) * (GRID * 0.12);
           } else {
@@ -697,8 +711,9 @@
             targetCy = GRID * 0.5;
           }
         }
-        currCx += (targetCx - currCx) * 0.45;
-        currCy += (targetCy - currCy) * 0.45;
+        const follow = 1 - Math.pow(0.0008, stepDt);
+        currCx += (targetCx - currCx) * follow;
+        currCy += (targetCy - currCy) * follow;
 
         const radius = GRID * 0.34;
         const shift = mode === 'static_taa' ? 0 : TEMPORAL_SHIFT[frameIdx % 16];
@@ -760,14 +775,14 @@
         }
 
         const useTaa = mode !== 'no_taa';
-        const alphaBlend = 0.14;
+        const alphaBlend = 1 - historyWeight;
 
         if (!taaInitialized || !useTaa) {
           taaBuf.set(currBuf);
           taaInitialized = true;
         } else {
           for (let i = 0; i < currBuf.length; i++) {
-            taaBuf[i] = taaBuf[i] * (1 - alphaBlend) + currBuf[i] * alphaBlend;
+            taaBuf[i] = taaBuf[i] * historyWeight + currBuf[i] * alphaBlend;
           }
         }
 
@@ -785,11 +800,31 @@
         frameBadge.textContent = 'F' + String(((frameIdx - 1) % 16) + 1).padStart(2, '0') + ' / 16';
       }
 
+      function loop(ts) {
+        if (!playing) {
+          rafId = null;
+          return;
+        }
+        if (!lastTs) lastTs = ts;
+        const dt = Math.min(100, ts - lastTs);
+        lastTs = ts;
+
+        const interval = 1000 / fps;
+        accMs += dt;
+        if (accMs >= interval - 1.0) {
+          accMs = Math.min(interval, Math.max(0, accMs - interval));
+          renderStep();
+        }
+        rafId = requestAnimationFrame(loop);
+      }
+
       function restartLoop() {
-        if (timerId) clearInterval(timerId);
-        timerId = null;
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = null;
+        lastTs = 0;
+        accMs = 0;
         if (playing) {
-          timerId = setInterval(renderStep, Math.round(1000 / fps));
+          rafId = requestAnimationFrame(loop);
         }
       }
 
@@ -821,6 +856,12 @@
       slider.addEventListener('input', () => {
         opacity = Number(slider.value) / 100;
         opacityVal.textContent = slider.value + '%';
+        if (!playing) renderStep();
+      });
+
+      historySlider.addEventListener('input', () => {
+        historyWeight = Number(historySlider.value);
+        updateUI();
         if (!playing) renderStep();
       });
 
