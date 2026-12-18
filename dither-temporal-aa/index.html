@@ -112,15 +112,74 @@
       margin-bottom: 22px;
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 10px;
       font-size: clamp(22px, 4vw, 30px);
       font-weight: 700;
       letter-spacing: -0.02em;
     }
-    .subtitle {
-      margin: 0;
+    .intro-list {
+      margin: 0 0 16px;
+      padding-left: 20px;
       color: var(--muted);
       font-size: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .intro-list strong {
+      color: var(--fg);
+    }
+
+    /* Demo Reference Assets Strip */
+    .assets-strip {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .asset-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1;
+      min-width: 0;
+    }
+    .asset-thumb {
+      width: 58px;
+      height: 58px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      flex-shrink: 0;
+      display: block;
+      image-rendering: pixelated;
+    }
+    .asset-meta {
+      min-width: 0;
+    }
+    .asset-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg);
+      margin-bottom: 2px;
+    }
+    .asset-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .asset-desc strong {
+      color: var(--fg);
+    }
+    .asset-plus {
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--muted);
+      flex-shrink: 0;
+      padding: 0 2px;
     }
 
     /* Main Demo Card */
@@ -411,6 +470,15 @@
       .info-grid {
         grid-template-columns: 1fr;
       }
+      .assets-strip {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+      }
+      .asset-plus {
+        text-align: center;
+        line-height: 1;
+      }
     }
   </style>
 </head>
@@ -432,9 +500,28 @@
 
     <header>
       <h1>DitherTemporalAA 原理演示</h1>
-      <p class="subtitle">
-        材质层（Base Pass）逐帧做 0/1 像素抖动丢弃，再借助后处理 TAA 的多帧时域混合抹平噪点，以极低开销模拟平滑半透明。
-      </p>
+      <ul class="intro-list">
+        <li>这个技术是 <strong>一种用于实现半透明材质的 Trick</strong></li>
+        <li>核心 idea 是，通过在不同帧使用 Mask 保留不同像素，从而在没有任何半透明材质的情况下，实现伪半透明效果</li>
+      </ul>
+
+      <div class="assets-strip" aria-label="Demo 原图说明">
+        <div class="asset-item">
+          <canvas id="cv-ref-fg" class="asset-thumb"></canvas>
+          <div class="asset-meta">
+            <div class="asset-title">前景图（目标半透明物体）</div>
+            <div class="asset-desc">原图是一个纯蓝色圆盘；演示中<strong>不开启任何半透明材质</strong>，仅用逐帧 Mask 丢弃部分像素来模拟透明。</div>
+          </div>
+        </div>
+        <span class="asset-plus" aria-hidden="true">+</span>
+        <div class="asset-item">
+          <canvas id="cv-ref-bg" class="asset-thumb"></canvas>
+          <div class="asset-meta">
+            <div class="asset-title">背景图（纯不透明背景）</div>
+            <div class="asset-desc">网格底纹 + 橙色斜条纹，用来直观对比前景圆盘在“伪半透明”状态下透出背景图案的效果。</div>
+          </div>
+        </div>
+      </div>
     </header>
 
     <main class="demo-card">
@@ -598,6 +685,8 @@
 
       const cvCurrent = document.getElementById('cv-current');
       const cvFinal = document.getElementById('cv-final');
+      const cvRefFg = document.getElementById('cv-ref-fg');
+      const cvRefBg = document.getElementById('cv-ref-bg');
       const histCanvases = [0, 1, 2, 3].map((i) => document.getElementById('cv-h' + i));
       const frameBadge = document.getElementById('frame-badge');
       const leftCaption = document.getElementById('left-caption');
@@ -617,16 +706,20 @@
       const btnWobble = document.getElementById('btn-wobble');
       const themeToggle = document.getElementById('theme-toggle');
 
-      [cvCurrent, cvFinal, ...histCanvases].forEach((c) => {
+      [cvCurrent, cvFinal, cvRefFg, cvRefBg, ...histCanvases].forEach((c) => {
         c.width = GRID;
         c.height = GRID;
       });
 
       const ctxCurrent = cvCurrent.getContext('2d');
       const ctxFinal = cvFinal.getContext('2d');
+      const ctxRefFg = cvRefFg.getContext('2d');
+      const ctxRefBg = cvRefBg.getContext('2d');
       const histCtxs = histCanvases.map((c) => c.getContext('2d'));
       const imgCurrent = ctxCurrent.createImageData(GRID, GRID);
       const imgFinal = ctxFinal.createImageData(GRID, GRID);
+      const imgRefFg = ctxRefFg.createImageData(GRID, GRID);
+      const imgRefBg = ctxRefBg.createImageData(GRID, GRID);
 
       const probe = document.createElement('canvas');
       probe.width = 1;
@@ -642,6 +735,55 @@
         return d[3] ? [d[0], d[1], d[2]] : fallback;
       }
 
+      function renderRefAssets() {
+        const cx = GRID * 0.5;
+        const cy = GRID * 0.5;
+        const radius = GRID * 0.34;
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        const alphaA = isLight ? [238, 241, 245] : [26, 31, 40];
+        const alphaB = isLight ? [216, 222, 230] : [38, 45, 58];
+
+        for (let y = 0; y < GRID; y++) {
+          for (let x = 0; x < GRID; x++) {
+            const idx4 = (y * GRID + x) * 4;
+
+            // Background original image
+            const checker = (((x >> 2) + (y >> 2)) & 1) === 0;
+            const diagDist = Math.abs((x - y) + 2);
+            const isStripe = diagDist < 4.5 || Math.abs((x + y) - (GRID + 6)) < 3.0;
+            const bg = isStripe ? palette.stripe : (checker ? palette.bgA : palette.bgB);
+            imgRefBg.data[idx4] = bg[0];
+            imgRefBg.data[idx4 + 1] = bg[1];
+            imgRefBg.data[idx4 + 2] = bg[2];
+            imgRefBg.data[idx4 + 3] = 255;
+
+            // Foreground original image (solid opaque blue circle over alpha checkerboard)
+            const aCheck = (((x >> 2) + (y >> 2)) & 1) === 0;
+            let fr = aCheck ? alphaA[0] : alphaB[0];
+            let fg = aCheck ? alphaA[1] : alphaB[1];
+            let fb = aCheck ? alphaA[2] : alphaB[2];
+
+            const dx = x + 0.5 - cx;
+            const dy = y + 0.5 - cy;
+            const dist = Math.hypot(dx, dy);
+            if (dist <= radius) {
+              const rim = dist > radius - 1.6;
+              const spec = Math.hypot(dx + radius * 0.32, dy + radius * 0.32) < radius * 0.28;
+              const col = (rim || spec) ? palette.fgRim : palette.fgMain;
+              fr = col[0];
+              fg = col[1];
+              fb = col[2];
+            }
+            imgRefFg.data[idx4] = fr;
+            imgRefFg.data[idx4 + 1] = fg;
+            imgRefFg.data[idx4 + 2] = fb;
+            imgRefFg.data[idx4 + 3] = 255;
+          }
+        }
+        ctxRefBg.putImageData(imgRefBg, 0, 0);
+        ctxRefFg.putImageData(imgRefFg, 0, 0);
+      }
+
       let palette = {};
       function syncPalette() {
         const s = getComputedStyle(document.documentElement);
@@ -653,6 +795,7 @@
           fgRim: cssToRgb(s.getPropertyValue('--fg-rim'), [186, 230, 253])
         };
         taaInitialized = false;
+        renderRefAssets();
       }
 
       function updateUI() {
