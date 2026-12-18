@@ -844,7 +844,10 @@
 
       function renderStep() {
         const stepDt = 1 / fps;
-        if (!pointerActive) {
+        if (pointerActive) {
+          currCx = targetCx;
+          currCy = targetCy;
+        } else {
           if (autoWobble) {
             wobblePhase += 3.36 * stepDt;
             targetCx = GRID * 0.5 + Math.cos(wobblePhase) * (GRID * 0.16);
@@ -853,10 +856,10 @@
             targetCx = GRID * 0.5;
             targetCy = GRID * 0.5;
           }
+          const follow = 1 - Math.pow(0.0008, stepDt);
+          currCx += (targetCx - currCx) * follow;
+          currCy += (targetCy - currCy) * follow;
         }
-        const follow = 1 - Math.pow(0.0008, stepDt);
-        currCx += (targetCx - currCx) * follow;
-        currCy += (targetCy - currCy) * follow;
 
         const radius = GRID * 0.34;
         const shift = mode === 'static_taa' ? 0 : TEMPORAL_SHIFT[frameIdx % 16];
@@ -976,10 +979,11 @@
           const rect = canvas.getBoundingClientRect();
           const nx = (e.clientX - rect.left) / rect.width;
           const ny = (e.clientY - rect.top) / rect.height;
-          targetCx = Math.max(GRID * 0.24, Math.min(GRID * 0.76, nx * GRID));
-          targetCy = Math.max(GRID * 0.24, Math.min(GRID * 0.76, ny * GRID));
+          targetCx = Math.max(0, Math.min(GRID, nx * GRID));
+          targetCy = Math.max(0, Math.min(GRID, ny * GRID));
           pointerActive = true;
         }
+        canvas.addEventListener('pointerenter', updatePos);
         canvas.addEventListener('pointermove', updatePos);
         canvas.addEventListener('pointerdown', updatePos);
         canvas.addEventListener('pointerleave', () => { pointerActive = false; });
